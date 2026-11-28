@@ -2486,9 +2486,14 @@ mod s3_registration_and_bundles {
 
     /// PRD 062 S-2: PRD 061 artifacts through one single-file effect, equal to the CLI output.
     mod guided_authoring {
-        use super::{Server, s3_commit, s3_json};
+        #[cfg(not(windows))]
+        use super::s3_commit;
+        use super::{Server, s3_json};
         use serde_json::{Value, json};
-        use std::path::{Path, PathBuf};
+        use std::path::Path;
+        #[cfg(not(windows))]
+        use std::path::PathBuf;
+        #[cfg(not(windows))]
         use std::process::Command;
 
         const FILES: [&str; 6] = [
