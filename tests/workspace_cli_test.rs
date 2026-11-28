@@ -2557,7 +2557,7 @@ mod s3_registration_and_bundles {
             let copy = tempfile::tempdir().unwrap();
             write_example_files(copy.path());
             let output = if build { "cli-build" } else { "cli-plan" };
-            let status = Command::new(env!("CARGO_BIN_EXE_forge"))
+            let ran = Command::new(env!("CARGO_BIN_EXE_forge"))
                 .args([
                     "author",
                     if build { "build" } else { "plan" },
@@ -2569,9 +2569,13 @@ mod s3_registration_and_bundles {
                     "json",
                 ])
                 .current_dir(copy.path())
-                .status()
+                .output()
                 .unwrap();
-            assert!(status.success(), "PRD 061 CLI reference run");
+            assert!(
+                ran.status.success(),
+                "PRD 061 CLI reference run: {}",
+                String::from_utf8_lossy(&ran.stderr)
+            );
             copy.keep().join(output)
         }
 
