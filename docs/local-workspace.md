@@ -313,6 +313,11 @@ plan` or `forge author build` output. The preview pins exactly those registered
 files, and a changed baseline invalidates the receipt. Destinations must be new
 files in existing directories and cannot be registered resources.
 
+The byte-equality check against `forge author plan` and `forge author build` runs
+only on Linux and macOS: directory generation publication is Linux and macOS
+only (see [authoring.md](authoring.md), Windows file publication). The
+single-file writes described here are verified on every platform.
+
 Limits in this release: human clause files cannot be attached from the browser
 (keep using the CLI for them), and written artifacts have no registered role.
 PRD 059 components, static HTML views and the PRD 058 draft handoff remain

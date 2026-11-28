@@ -2553,6 +2553,11 @@ mod s3_registration_and_bundles {
         }
 
         /// Run the PRD 061 CLI on a private copy of the example; return its output directory.
+        ///
+        /// Directory generation publication is Linux and macOS only (see
+        /// `docs/authoring.md`, Windows file publication), so the two byte-equality
+        /// tests that use this oracle are gated rather than run on Windows.
+        #[cfg(not(windows))]
         fn cli_output(build: bool) -> PathBuf {
             let copy = tempfile::tempdir().unwrap();
             write_example_files(copy.path());
@@ -2608,6 +2613,9 @@ mod s3_registration_and_bundles {
         }
 
         /// Confirm the exact previewed bytes and read the committed file from the project.
+        /// Only the two CLI byte-equality tests commit, and both are gated to the
+        /// platforms whose directory publisher exists.
+        #[cfg(not(windows))]
         fn committed(server: &Server, key: &str, result: &Value) -> Vec<u8> {
             s3_commit(server, &result["preview"], key);
             std::fs::read(
@@ -2616,6 +2624,7 @@ mod s3_registration_and_bundles {
             .unwrap()
         }
 
+        #[cfg(not(windows))]
         #[test]
         fn plan_bytes_equal_the_cli_and_only_the_registered_baseline_is_pinned() {
             let server = Server::start_api2_project(example_project(), false);
@@ -2653,6 +2662,7 @@ mod s3_registration_and_bundles {
             assert_eq!(result["policies"][0]["state"], cli["policies"][0]["state"]);
         }
 
+        #[cfg(not(windows))]
         #[test]
         fn skeleton_and_provenance_bytes_equal_the_cli_build() {
             let server = Server::start_api2_project(example_project(), false);
