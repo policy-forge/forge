@@ -130,6 +130,8 @@ const fieldHelp = {
   "Author project document": ["Required. The complete forge.author-project/1 file as exact text.", "Required. Paste the exact bytes of the reviewer-pinned author project. Forge verifies each SHA-256 pin in it against the supplied pack and clauses and the registered baseline files, and records the document's own fingerprint, so reformatted JSON no longer matches the review.", "Example: the reviewed contents of project.json.", "Guide: docs/local-workspace.md, Guided authoring."],
   "Author project path within project": ["Required. Project-relative file name recorded in the plan's provenance.", "Required. Where the author project document lives in this project. It is recorded in the plan's provenance and never read from disk by this operation. It cannot equal a registered resource's path.", "Example: project.json.", "Guide: docs/local-workspace.md, Guided authoring."],
   "Authoring pack document": ["Required. The complete forge.authoring-pack/1 file as exact text.", "Required. Paste the exact bytes of the authoring pack the author project pins. Its baseline fingerprints must match the registered gap report, framework and catalog.", "Example: the reviewed contents of pack.json.", "Guide: docs/local-workspace.md, Guided authoring."],
+  "Author project document file": ["Optional. Choose the pinned file to send its exact bytes.", "Optional. Choose the forge.author-project/1 file instead of pasting it. A textarea returns LF line endings only, so a document pinned with CRLF must be chosen here to keep its exact bytes. When a file is chosen it is sent byte for byte and the pasted text is ignored.", "Example: the reviewed project.json from this repository.", "Guide: docs/local-workspace.md, Guided authoring."],
+  "Authoring pack document file": ["Optional. Choose the pinned file to send its exact bytes.", "Optional. Choose the forge.authoring-pack/1 file instead of pasting it, for the same reason as the author project: pasting normalizes CRLF to LF and the pack's own SHA-256 pin would no longer match. When a file is chosen it is sent byte for byte and the pasted text is ignored.", "Example: the reviewed pack.json from this repository.", "Guide: docs/local-workspace.md, Guided authoring."],
   "Artifact destination within project": ["Required. A new file in an existing project directory.", "Required. The project-relative path of the one file to write. The directory must already exist, the file must not, and the destination cannot be a registered resource. Nothing is written until you confirm the exact previewed bytes.", "Example: authoring-plan.json.", "Guide: docs/local-workspace.md, Guided authoring."],
 };
 
@@ -376,7 +378,8 @@ async function renderView(isCurrent = () => true) {
       const resources = await collection("/resources");
       fragment.append(node("p", "Select a registered resource to inspect its source and decision references."));
       for (const resource of resources) fragment.append(button(`Trace ${resource.key}`, () => showProvenance(resource.resource_id)));
-      if (!readOnly) fragment.append(exportForm(), guidedAuthoringForm());
+      if (!readOnly) fragment.append(exportForm());
+      if (!readOnly && guidedAuthoringSupported()) fragment.append(guidedAuthoringForm());
       fragment.append(metadataBundlePanel());
       if (bundleEffectsSupported()) fragment.append(bundleEffectsPanel());
       if (sourceBundleEffectsSupported()) fragment.append(sourceBundleEffectsPanel());
@@ -1742,17 +1745,32 @@ function exportForm() {
 /** PRD 062 S-2: one PRD 061 artifact per confirmed single-file write, produced by the shared engine. */
 function guidedAuthoringForm() {
   const form=node("form");form.append(node("h2","Add a PRD 061 drafting artifact"),
-    node("p","Runs the PRD 061 services on the gaps of the reviewed applicability analysis. Baseline files must be registered. Human clause files cannot be attached from the browser yet, so their sections keep the missing-clause marker. Draft states are authoring states: no policy prose is generated and nothing is approved."));
+    node("p","Runs the PRD 061 services on the gaps of the reviewed applicability analysis. Baseline files must be registered. Human clause files cannot be attached from the browser yet, so their sections keep the missing-clause marker. Draft states are authoring states: no policy prose is generated and nothing is approved."),
+    node("p","Pins are verified against the exact bytes sent. A textarea hands back LF only, so a document pinned with CRLF line endings must be chosen as a file."));
   const artifact=field(form,"Authoring artifact","select",[["plan","Drafting plan"],["provenance","Provenance graph"],["skeleton","Policy skeleton"]]);
   const policy=field(form,"Policy key (skeleton only)");policy.required=false;
-  const project=field(form,"Author project document","textarea");
+  const project=documentInput(form,"Author project document");
   const projectPath=field(form,"Author project path within project");
-  const pack=field(form,"Authoring pack document","textarea");
+  const pack=documentInput(form,"Authoring pack document");
   const target=field(form,"Artifact destination within project");
-  form.append(button("Prepare authoring artifact",()=>effect("/authoring/artifacts","POST",{artifact_kind:artifact.value,
-    ...(artifact.value==="skeleton"?{policy_key:policy.value}:{}),author_project:project.value,author_project_path:projectPath.value,
-    authoring_pack:pack.value,target_path:target.value})));
+  form.append(button("Prepare authoring artifact",async () => {
+    const authorProject=await project.value();
+    const authoringPack=await pack.value();
+    await effect("/authoring/artifacts","POST",{artifact_kind:artifact.value,
+      ...(artifact.value==="skeleton"?{policy_key:policy.value}:{}),author_project:authorProject,author_project_path:projectPath.value,
+      authoring_pack:authoringPack,target_path:target.value});
+  }));
   form.addEventListener("submit",event=>event.preventDefault());return form;
+}
+/** One pinned document: its exact file bytes when a file is chosen, otherwise the pasted text. */
+function documentInput(form, label) {
+  const pasted=field(form,label);pasted.required=false;
+  const chosen=field(form,`${label} file`);chosen.required=false;chosen.accept=".json,application/json";
+  return {input:pasted,file:chosen,value:async () => {
+    if(chosen.files?.length)return await chosen.files[0].text();
+    if(!pasted.value)throw new Error(`${label}: paste its exact text or choose its file.`);
+    return pasted.value;
+  }};
 }
 window.addEventListener("beforeunload",event=>{if(dirty){event.preventDefault();event.returnValue="";}});
 
@@ -2089,6 +2107,11 @@ async function sourceBundleImportBody(file, target) {
 
 /** Enable staged transport only for the explicitly consumed additive contract. */
 function stagedSourceEffectsSupported() {
+  return apiMajor === 2 && apiContractVersion === "2.4.0";
+}
+
+/** Enable guided authoring only where its additive authoring route is declared. */
+function guidedAuthoringSupported() {
   return apiMajor === 2 && apiContractVersion === "2.4.0";
 }
 

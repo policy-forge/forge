@@ -295,9 +295,15 @@ inferred from current registrations.
 ## Guided authoring
 
 PRD 061 artifacts can be added from the workspace as single files. On **Trace &
-Reports**, choose the artifact, paste the exact text of the reviewer-pinned
-`forge.author-project/1` document and its `forge.authoring-pack/1`, name the
-author project's project-relative path and a destination, then prepare it.
+Reports** in an API 2 project on contract 2.4.0, choose the artifact, supply the
+reviewer-pinned `forge.author-project/1` document and its
+`forge.authoring-pack/1`, name the author project's project-relative path and a
+destination, then prepare it.
+
+Each document can be pasted or chosen as a file. Pins are verified against the
+exact bytes sent, and a textarea hands back LF line endings only, so a document
+pinned with CRLF line endings must be chosen as a file; a chosen file is sent
+byte for byte and the pasted text is ignored.
 
 - The drafting plan is the `forge.authoring-plan/1` document: every gap is
   assigned, deferred or unresolved, and each policy has a draft state.
@@ -312,6 +318,11 @@ and the standard confined loader, so each file equals the matching `forge author
 plan` or `forge author build` output. The preview pins exactly those registered
 files, and a changed baseline invalidates the receipt. Destinations must be new
 files in existing directories and cannot be registered resources.
+
+The author project path may be nested, such as `config/author-project.json`. The
+authoring pack and the registered baseline files are then resolved beside the
+manifest, exactly as `forge author plan --manifest config/author-project.json`
+does.
 
 The byte-equality check against `forge author plan` and `forge author build` runs
 only on Linux and macOS: directory generation publication is Linux and macOS

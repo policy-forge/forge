@@ -2486,9 +2486,7 @@ mod s3_registration_and_bundles {
 
     /// PRD 062 S-2: PRD 061 artifacts through one single-file effect, equal to the CLI output.
     mod guided_authoring {
-        #[cfg(not(windows))]
-        use super::s3_commit;
-        use super::{Server, s3_json};
+        use super::{Server, s3_commit, s3_json};
         use serde_json::{Value, json};
         use std::path::Path;
         #[cfg(not(windows))]
@@ -2557,13 +2555,16 @@ mod s3_registration_and_bundles {
             files
         }
 
-        /// Run the PRD 061 CLI on a private copy of the example; return its output directory.
+        /// Run the PRD 061 CLI on a private copy of the example.
         ///
         /// Directory generation publication is Linux and macOS only (see
         /// `docs/authoring.md`, Windows file publication), so the two byte-equality
         /// tests that use this oracle are gated rather than run on Windows.
+        ///
+        /// The temporary copy is returned with its output directory so the caller keeps
+        /// the cleanup owner; returning the path alone would leak the directory.
         #[cfg(not(windows))]
-        fn cli_output(build: bool) -> PathBuf {
+        fn cli_output(build: bool) -> (tempfile::TempDir, PathBuf) {
             let copy = tempfile::tempdir().unwrap();
             write_example_files(copy.path());
             let output = if build { "cli-build" } else { "cli-plan" };
@@ -2586,7 +2587,8 @@ mod s3_registration_and_bundles {
                 "PRD 061 CLI reference run: {}",
                 String::from_utf8_lossy(&ran.stderr)
             );
-            copy.keep().join(output)
+            let published = copy.path().join(output);
+            (copy, published)
         }
 
         fn body(kind: &str, target: &str, policy_key: Option<&str>) -> Value {
@@ -2618,15 +2620,40 @@ mod s3_registration_and_bundles {
         }
 
         /// Confirm the exact previewed bytes and read the committed file from the project.
-        /// Only the two CLI byte-equality tests commit, and both are gated to the
-        /// platforms whose directory publisher exists.
-        #[cfg(not(windows))]
         fn committed(server: &Server, key: &str, result: &Value) -> Vec<u8> {
             s3_commit(server, &result["preview"], key);
             std::fs::read(
                 server.project.path().join(result["preview"]["target"]["path"].as_str().unwrap()),
             )
             .unwrap()
+        }
+
+        /// A nested author project path is a valid project-relative path, so it must prepare.
+        ///
+        /// The artifact records the project's own path in its provenance, so the two runs differ
+        /// only there; every count and draft state must still agree.
+        #[test]
+        fn a_nested_author_project_path_prepares_the_plan() {
+            let server = Server::start_api2_project(example_project(), false);
+            let flat = prepared(
+                &server,
+                "authoring-plan-0001",
+                &body("plan", "authoring-plan.json", None),
+            );
+            let mut nested_body = body("plan", "authoring/nested-plan.json", None);
+            nested_body["author_project_path"] = json!("config/author-project.json");
+            let nested = prepared(&server, "authoring-plan-0002", &nested_body);
+            assert_eq!(nested["preview"]["target"]["path"], "authoring/nested-plan.json");
+            let written: Value =
+                serde_json::from_slice(&committed(&server, "authoring-plan-0003", &nested))
+                    .unwrap();
+            assert_eq!(written["schema_version"], "forge.authoring-plan/1");
+            assert_eq!(written["counts"], flat["gap_counts"]);
+            assert_eq!(
+                written["policies"][0]["state"], flat["policies"][0]["state"],
+                "the nested project must name the same drafted policy state"
+            );
+            assert_eq!(nested["gap_counts"], flat["gap_counts"]);
         }
 
         #[cfg(not(windows))]
@@ -2660,8 +2687,8 @@ mod s3_registration_and_bundles {
             assert_eq!(result["policies"][0]["policy_key"], "sample-policy");
 
             let bytes = committed(&server, "authoring-plan-0002", &result);
-            let cli = cli_output(false).join("plan.json");
-            assert_eq!(bytes, std::fs::read(&cli).unwrap());
+            let (_reference, directory) = cli_output(false);
+            assert_eq!(bytes, std::fs::read(directory.join("plan.json")).unwrap());
             let cli: Value = serde_json::from_slice(&bytes).unwrap();
             assert_eq!(result["gap_counts"], cli["counts"]);
             assert_eq!(result["policies"][0]["state"], cli["policies"][0]["state"]);
@@ -2671,7 +2698,7 @@ mod s3_registration_and_bundles {
         #[test]
         fn skeleton_and_provenance_bytes_equal_the_cli_build() {
             let server = Server::start_api2_project(example_project(), false);
-            let output = cli_output(true);
+            let (_reference, output) = cli_output(true);
             let skeleton = prepared(
                 &server,
                 "authoring-skeleton-0001",

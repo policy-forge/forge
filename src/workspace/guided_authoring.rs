@@ -207,6 +207,10 @@ fn engine_error(cause: &ForgeError) -> Error {
 
 /// Write the supplied documents and the registered baseline bytes into one private directory.
 ///
+/// The PRD 061 loader resolves every referenced input against the manifest's own directory, so
+/// each file is written below that directory. A root-level manifest uses the private directory
+/// itself; a nested one such as `config/project.json` uses its parent, exactly as the CLI does.
+///
 /// Every path is validated and every collision is found before the first write.
 ///
 /// # Errors
@@ -229,6 +233,8 @@ fn materialize<'a>(
     }
     let author =
         crate::authoring::manifest::parse_project(project).map_err(|cause| engine_error(&cause))?;
+    crate::authoring::manifest::validate_local_path("author project", Path::new(project_path))
+        .map_err(|cause| engine_error(&cause))?;
     let pack_path = author.authoring_pack.path.to_str().ok_or_else(Error::invalid)?;
     let mut supplied: Vec<(&str, &[u8])> = vec![(project_path, project), (pack_path, pack)];
     for (path, bytes) in clauses {
@@ -260,19 +266,31 @@ fn materialize<'a>(
     }
     // The confined reader walks root components without following symlinks.
     let root = directory.canonicalize().map_err(|_| internal())?;
-    for (path, bytes) in supplied.iter().chain(registered.iter()) {
-        let target = root.join(path);
-        if let Some(parent) = target.parent() {
-            std::fs::create_dir_all(parent).map_err(|_| internal())?;
-        }
-        let mut file = std::fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(&target)
-            .map_err(|_| internal())?;
-        file.write_all(bytes).map_err(|_| internal())?;
+    // The author project keeps its project-relative place; every input it names is resolved by
+    // the loader against the project's own directory, so those are written beside it.
+    let manifest = root.join(project_path);
+    let base = match Path::new(project_path).parent() {
+        Some(parent) if !parent.as_os_str().is_empty() => root.join(parent),
+        _ => root.clone(),
+    };
+    write_new_file(&manifest, project)?;
+    for (path, bytes) in supplied.iter().skip(1).chain(registered.iter()) {
+        write_new_file(&base.join(path), bytes)?;
     }
-    Ok(root.join(project_path))
+    Ok(manifest)
+}
+
+/// Create one new file at an already validated path, never replacing an existing entry.
+fn write_new_file(target: &Path, bytes: &[u8]) -> Result<()> {
+    if let Some(parent) = target.parent() {
+        std::fs::create_dir_all(parent).map_err(|_| internal())?;
+    }
+    let mut file = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(target)
+        .map_err(|_| internal())?;
+    file.write_all(bytes).map_err(|_| internal())
 }
 
 /// The registered baseline exceeds the PRD 061 aggregate input budget.
@@ -395,5 +413,31 @@ mod tests {
             serde_json::to_value(&direct_loaded.inputs).unwrap()
         );
         assert_eq!(snapshot_plan.counts, direct_plan.counts);
+    }
+
+    /// A nested author project path is a valid `ProjectRelativePath`, so the private directory
+    /// must place every referenced input where the loader looks for it: beside the manifest.
+    #[test]
+    fn a_nested_author_project_path_prepares_the_same_plan_as_the_cli() {
+        let directory = tempfile::tempdir().unwrap();
+        let files = baseline();
+        let manifest = materialize(
+            directory.path(),
+            "config/project.json",
+            &example("project.json"),
+            &example("pack.json"),
+            &[("clause.md".to_owned(), example("clause.md"))],
+            files.iter().map(|(path, bytes)| (path.as_str(), bytes.as_slice())),
+        )
+        .unwrap();
+        assert_eq!(manifest, directory.path().canonicalize().unwrap().join("config/project.json"));
+        let (nested_loaded, nested_plan) = load_project(&manifest).unwrap();
+        let direct = Path::new(env!("CARGO_MANIFEST_DIR")).join("examples/authoring/project.json");
+        let (direct_loaded, direct_plan) = load_project(&direct).unwrap();
+        assert_eq!(render_json(&nested_plan).unwrap(), render_json(&direct_plan).unwrap());
+        assert_eq!(
+            serde_json::to_value(&nested_loaded.inputs).unwrap(),
+            serde_json::to_value(&direct_loaded.inputs).unwrap()
+        );
     }
 }
