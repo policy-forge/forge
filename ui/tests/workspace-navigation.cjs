@@ -2923,8 +2923,13 @@ test("API2 guided authoring sends a chosen document's exact bytes, including CRL
   });
   const project = "{\r\n  \"schema_version\": \"forge.author-project/1\"\r\n}\r\n";
   const pack = "{\r\n  \"schema_version\": \"forge.authoring-pack/1\"\r\n}\r\n";
-  for (const [label, exact] of [["Author project document file", project], ["Authoring pack document file", pack]]) {
-    const input = app.byLabel(label);
+  for (const [field, exact] of [["Author project document", project], ["Authoring pack document", pack]]) {
+    const pasted = app.byLabel(field);
+    assert.equal(pasted.tagName, "TEXTAREA", `${field} must stay a textarea`);
+    const input = app.byLabel(`${field} file`);
+    assert.equal(input.tagName, "INPUT", `${field} file must be an input`);
+    assert.equal(input.type, "file", `${field} file must be a file picker`);
+    assert.equal(input.accept, ".json,application/json", `${field} file accepts JSON documents`);
     input.files = [{name:"document.json", size:exact.length, text:async () => exact}];
     await input.fire("change");
   }

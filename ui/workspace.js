@@ -1764,8 +1764,8 @@ function guidedAuthoringForm() {
 }
 /** One pinned document: its exact file bytes when a file is chosen, otherwise the pasted text. */
 function documentInput(form, label) {
-  const pasted=field(form,label);pasted.required=false;
-  const chosen=field(form,`${label} file`);chosen.required=false;chosen.accept=".json,application/json";
+  const pasted=field(form,label,"textarea");pasted.required=false;
+  const chosen=field(form,`${label} file`,"file");chosen.required=false;chosen.accept=".json,application/json";
   return {input:pasted,file:chosen,value:async () => {
     if(chosen.files?.length)return await chosen.files[0].text();
     if(!pasted.value)throw new Error(`${label}: paste its exact text or choose its file.`);
