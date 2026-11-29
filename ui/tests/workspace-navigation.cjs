@@ -2881,6 +2881,124 @@ test("API2 confirmed redacted export download never falls back to the foreign AP
   lifecycleRequestOwnership(app, 2);
 });
 
+/** Unlock the API2 session whose declared contract includes the additive authoring route. */
+async function guidedAuthoringApp(overrides = {}) {
+  const app = harness({
+    /** Use the consumed contract's Session shape so the shell accepts the assets. */
+    "/session/unlock":() => lifecycleSession(false, {contract_version:"2.4.0"}),
+    /** Acknowledge a synthetic commit; publication is observed separately through its operation ID. */
+    "/effects/commits":() => operation("pending", {kind:"commit"}),
+    ...overrides,
+  }, {"forge-api-major":"2", "forge-api-contract-version":"2.4.0"});
+  await beginUnlock(app).action;
+  await app.run('navigate("Trace & Reports")');
+  return app;
+}
+
+/** The authoring route is declared on one contract only, so earlier sessions must not offer it. */
+test("Guided authoring is offered only where its additive route is declared", async () => {
+  for (const [major, version, expected] of [[1, null, false], [2, "2.0.0", false], [2, "2.3.0", false], [2, "2.4.0", true]]) {
+    const bootstrap = major === 1 ? {"forge-api-major":"1"} : {"forge-api-major":"2", "forge-api-contract-version":version};
+    const app = harness({
+      /** Use each major's original Session shape; API1's historical version fixture remains unchanged. */
+      "/session/unlock":() => major === 1 ? unlockedSession(false) : lifecycleSession(false, {contract_version:version}),
+    }, bootstrap);
+    await beginUnlock(app).action;
+    await app.run('navigate("Trace & Reports")');
+    const labels = [...app.byId("view").querySelectorAll("button")].map(node => node.textContent);
+    assert.equal(labels.includes("Prepare authoring artifact"), expected, `guided authoring on ${major}/${version}`);
+    assert.equal(labels.includes("Prepare export"), true, `the export form stays available on ${major}/${version}`);
+  }
+});
+
+/** A textarea hands back LF only, so a chosen file must supply the exact pinned bytes instead. */
+test("API2 guided authoring sends a chosen document's exact bytes, including CRLF", async () => {
+  const preview = {...proposedWrite(), operation_type:"authoring-plan-write", target:{status:"create", path:"authoring-plan.json"}};
+  const summary = {artifact_kind:"plan", gap_counts:{total:2, assigned:2, deferred:0, unresolved:0},
+    policies:[{policy_key:"sample-policy", state:"planned"}], validation:preview.validation, preview};
+  const app = await guidedAuthoringApp({
+    "/authoring/artifacts":() => operation("succeeded", {kind:"guided-authoring", result:summary}),
+    "/effects/previews/prev_synthetic000001":() => preview,
+    [operationRoute]:() => committedWrite("authoring-plan.json"),
+  });
+  const project = "{\r\n  \"schema_version\": \"forge.author-project/1\"\r\n}\r\n";
+  const pack = "{\r\n  \"schema_version\": \"forge.authoring-pack/1\"\r\n}\r\n";
+  for (const [field, exact] of [["Author project document", project], ["Authoring pack document", pack]]) {
+    const pasted = app.byLabel(field);
+    assert.equal(pasted.tagName, "TEXTAREA", `${field} must stay a textarea`);
+    const input = app.byLabel(`${field} file`);
+    assert.equal(input.tagName, "INPUT", `${field} file must be an input`);
+    assert.equal(input.type, "file", `${field} file must be a file picker`);
+    assert.equal(input.accept, ".json,application/json", `${field} file accepts JSON documents`);
+    input.files = [{name:"document.json", size:exact.length, text:async () => exact}];
+    await input.fire("change");
+  }
+  /** A stale paste must never displace the bytes the reviewer pinned in the chosen file. */
+  const pasted = app.byLabel("Author project document"); pasted.value = "{}"; await pasted.fire("input");
+  for (const [label, value] of [["Author project path within project", "project.json"], ["Artifact destination within project", "authoring-plan.json"]]) {
+    const input = app.byLabel(label); input.value = value; await input.fire("input");
+  }
+  await app.byButton("Prepare authoring artifact").fire("click");
+  const body = JSON.parse(app.requests.find(request => request.route === "/authoring/artifacts").options.body);
+  assert.equal(body.author_project, project);
+  assert.equal(body.authoring_pack, pack);
+  assert.equal(body.author_project.includes("\r\n"), true, "CRLF must survive the request");
+});
+
+/** PRD 062 S-2: a drafting plan travels as exact reviewer-pinned text and is confirmed like every single-file write. */
+test("API2 guided authoring sends exact PRD 061 documents and confirms one drafting plan", async () => {
+  const preview = {...proposedWrite(), operation_type:"authoring-plan-write", target:{status:"create", path:"authoring-plan.json"}};
+  const summary = {artifact_kind:"plan", gap_counts:{total:2, assigned:2, deferred:0, unresolved:0},
+    policies:[{policy_key:"sample-policy", state:"planned"}], validation:preview.validation, preview};
+  const app = await guidedAuthoringApp({
+    "/authoring/artifacts":() => operation("succeeded", {kind:"guided-authoring", result:summary}),
+    "/effects/previews/prev_synthetic000001":() => preview,
+    [operationRoute]:() => committedWrite("authoring-plan.json"),
+  });
+  app.byLabel("Authoring artifact").value = "plan";
+  const project = "{\n  \"schema_version\": \"forge.author-project/1\"\n}\n";
+  const pack = "{\n  \"schema_version\": \"forge.authoring-pack/1\"\n}\n";
+  for (const [label, value] of [["Author project document", project], ["Author project path within project", "project.json"],
+    ["Authoring pack document", pack], ["Artifact destination within project", "authoring-plan.json"]]) {
+    const input = app.byLabel(label); input.value = value; await input.fire("input");
+  }
+  assert.equal(app.requests.some(request => request.route === "/authoring/artifacts"), false, "nothing is sent before the explicit action");
+  const invoker = app.byButton("Prepare authoring artifact"); invoker.focus(); await invoker.fire("click");
+  const sent = app.requests.find(request => request.route === "/authoring/artifacts");
+  assert.equal(sent.url, "/api/v2/authoring/artifacts");
+  assert.deepEqual(JSON.parse(sent.options.body), {artifact_kind:"plan", author_project:project, author_project_path:"project.json",
+    authoring_pack:pack, target_path:"authoring-plan.json"});
+  assert.equal(app.byId("preview-dialog").open, true);
+  assert.equal(app.requests.some(request => request.route === "/effects/commits"), false);
+  const status = app.document.querySelector('[data-operation-status]').textContent;
+  assert(status.includes("Drafting plan prepared from 2 gaps (2 assigned, 0 deferred, 0 unresolved). Draft states: sample-policy: planned."), status);
+  await app.byButton("Confirm this exact write", app.byId("preview-dialog")).fire("click");
+  oneExactCommit(app);
+});
+
+/** A skeleton names one policy; its policy key is sent only for that artifact and the status keeps authoring terminology. */
+test("API2 guided authoring sends the policy key only for a skeleton", async () => {
+  const preview = {...proposedWrite(), operation_type:"authoring-skeleton-write", target:{status:"create", path:"drafts/sample-policy.md"}};
+  const summary = {artifact_kind:"skeleton", policy_key:"sample-policy", gap_counts:{total:2, assigned:2, deferred:0, unresolved:0},
+    policies:[{policy_key:"sample-policy", state:"skeleton-ready"}], validation:preview.validation, preview};
+  const app = await guidedAuthoringApp({
+    "/authoring/artifacts":() => operation("succeeded", {kind:"guided-authoring", result:summary}),
+    "/effects/previews/prev_synthetic000001":() => preview,
+    [operationRoute]:() => committedWrite("drafts/sample-policy.md"),
+  });
+  app.byLabel("Authoring artifact").value = "skeleton";
+  for (const [label, value] of [["Policy key (skeleton only)", "sample-policy"], ["Author project document", "{}"], ["Author project path within project", "project.json"],
+    ["Authoring pack document", "{}"], ["Artifact destination within project", "drafts/sample-policy.md"]]) {
+    const input = app.byLabel(label); input.value = value; await input.fire("input");
+  }
+  const invoker = app.byButton("Prepare authoring artifact"); invoker.focus(); await invoker.fire("click");
+  const body = JSON.parse(app.requests.find(request => request.route === "/authoring/artifacts").options.body);
+  assert.equal(body.policy_key, "sample-policy"); assert.equal(body.artifact_kind, "skeleton"); assert.equal(body.target_path, "drafts/sample-policy.md");
+  const status = app.document.querySelector('[data-operation-status]').textContent;
+  assert(status.includes("Policy skeleton prepared from 2 gaps (2 assigned, 0 deferred, 0 unresolved). Draft states: sample-policy: skeleton-ready."), status);
+  assert(/approved|compliant|implemented|effective|certified/i.test(status) === false, "authoring states never claim approval: " + status);
+});
+
 /** A pending registration keeps its native trigger focused and rejects repeated activation before any second effect request. */
 test("busy registration preserves trigger focus and blocks duplicate preparation until its exact preview arrives", async () => {
   const pending = deferred();
